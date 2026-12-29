@@ -13,24 +13,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-import datetime
 import os
-import time
+import subprocess
 
 import pytest
-from github import Github
-from github.Rate import Rate
-from github.RateLimit import RateLimit
-from github.Repository import Repository
-from living_doc_utilities.constants import OUTPUT_PATH
-from living_doc_utilities.github.rate_limiter import GithubRateLimiter
-from living_doc_utilities.model.issue import Issue
 
-from doc_issues.collector import GHDocIssuesCollector
-from doc_issues.model.config_repository import ConfigRepository
-from doc_issues.model.consolidated_issue import ConsolidatedIssue
-from doc_issues.model.github_project import GitHubProject
-from utils.utils import make_absolute_path
+from utils.artifact import head_commit
+
+# The `project-id` every test runs with, unless it sets or removes `INPUT_PROJECT_ID` itself.
+TEST_PROJECT_ID = "test-project"
 
 
 @pytest.fixture(autouse=True)
@@ -38,124 +29,49 @@ def _set_github_output_env(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_OUTPUT", os.fspath(tmp_path / "github_output.txt"))
 
 
-
-@pytest.fixture
-def rate_limiter(mocker, request):
-    mock_github_client = mocker.Mock(spec=Github)
-    mock_github_client.get_rate_limit.return_value = request.getfixturevalue("mock_rate_limiter")
-    return GithubRateLimiter(mock_github_client)
-
-
-@pytest.fixture
-def mock_rate_limiter(mocker):
-    mock_rate = mocker.Mock(spec=Rate)
-    mock_rate.timestamp = mocker.Mock(return_value=time.time() + 3600)
-
-    mock_core = mocker.Mock(spec=RateLimit)
-    mock_core.reset = mock_rate
-
-    mock = mocker.Mock(spec=GithubRateLimiter)
-    mock.core = mock_core
-    mock.core.remaining = 10
-
-    return mock
+@pytest.fixture(autouse=True)
+def _set_project_id_env(monkeypatch):
+    # No action input leaks in from the shell, so every input a test does not set reads as its default.
+    for name in [name for name in os.environ if name.startswith("INPUT_")]:
+        monkeypatch.delenv(name)
+    # `project-id` is required: every collector reads it to build `metadata.source.project_id`.
+    monkeypatch.setenv("INPUT_PROJECT_ID", TEST_PROJECT_ID)
 
 
-@pytest.fixture
-def mock_logging_setup(mocker):
-    mock_log_config = mocker.patch("logging.basicConfig")
-    yield mock_log_config
+@pytest.fixture(autouse=True)
+def _clear_head_commit_cache():
+    # `head_commit` caches each checkout's HEAD for the run; a test must not see another test's checkout.
+    head_commit.cache_clear()
 
 
-@pytest.fixture
-def github_project_setup(mocker):
-    project = mocker.Mock(spec=GitHubProject)
-    project_json = {"id": "123", "number": 1, "title": "Test Project"}
-
-    repository = mocker.Mock(spec=Repository)
-    repository.owner.login = "organizationABC"
-    repository.full_name = "organizationABC/repoABC"
-
-    field_option_response = {}
-    project.loads(project_json, repository, field_option_response)
-
-    return project
+def _git(directory, *args) -> str:
+    return subprocess.run(
+        ["git", "-C", os.fspath(directory), *args], capture_output=True, check=True, text=True
+    ).stdout.strip()
 
 
-@pytest.fixture
-def repository_setup(mocker):
-    repository = mocker.Mock(spec=Repository)
-    repository.owner.login = "test_owner"
-    repository.name = "test_repo"
-    repository.full_name = "test_owner/test_repo"
-    repository.get_issues.return_value = []
+@pytest.fixture(name="git_checkout")
+def _git_checkout():
+    """Turn a directory into a real git checkout with one commit, and return its HEAD sha."""
 
-    return repository
-
-
-@pytest.fixture
-def doc_issues_collector(mocker):
-    mock_github_class = mocker.patch("doc_issues.collector.Github")
-    mock_github_instance = mock_github_class.return_value
-
-    mock_rate_limit = mocker.Mock()
-    mock_rate_limit.remaining = 5000
-    mock_rate_limit.reset = datetime.datetime.now() + datetime.timedelta(minutes=10)
-
-    # Provide both to keep tests robust across library versions.
-    mock_github_instance.get_rate_limit.return_value = mocker.Mock(core=mock_rate_limit, rate=mock_rate_limit)
-    mock_github_instance.get_repo.return_value = mocker.Mock()
-
-    mocker.patch(
-        "doc_issues.collector.ActionInputs.get_github_token",
-        return_value="FakeGithubToken",
-    )
-    return GHDocIssuesCollector(make_absolute_path(OUTPUT_PATH))
-
-
-@pytest.fixture
-def config_repository(mocker):
-    config_repository = mocker.Mock(spec=ConfigRepository)
-    config_repository.organization_name = "test_org"
-    config_repository.repository_name = "test_repo"
-    config_repository.projects_title_filter = []
-    config_repository.full_name = "test_org/test_repo"
-
-    return config_repository
-
-
-@pytest.fixture
-def consolidated_issue(mocker):
-    consolidated_issue = mocker.Mock(spec=ConsolidatedIssue)
-    consolidated_issue.repository_id = "TestOrg/TestRepo"
-    consolidated_issue.organization_name = "TestOrg"
-    consolidated_issue.repository_name = "TestRepo"
-    consolidated_issue.number = 42
-    consolidated_issue.title = "Sample Issue"
-    consolidated_issue.state = "OPEN"
-    consolidated_issue.html_url = "https://github.com/TestOrg/TestRepo/issues/42"
-    consolidated_issue.created_at = "2024-01-01T00:00:00Z"
-    consolidated_issue.updated_at = "2024-01-02T00:00:00Z"
-    consolidated_issue.closed_at = None
-    consolidated_issue.labels = ["bug", "urgent"]
-    consolidated_issue.body = "This is the issue content."
-    consolidated_issue.linked_to_project = False
-    consolidated_issue.errors = {}
-    consolidated_issue.project_issue_statuses = [
-        mocker.Mock(
-            project_title="Project A",
-            status="In Progress",
-            priority="High",
-            size="Large",
-            moscow="Must Have",
+    def make(directory) -> str:
+        directory.mkdir(parents=True, exist_ok=True)
+        _git(directory, "init", "-q")
+        _git(
+            directory,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--no-verify",
+            "--allow-empty",
+            "-m",
+            "init",
         )
-    ]
+        return _git(directory, "rev-parse", "HEAD")
 
-    return consolidated_issue
-
-
-@pytest.fixture
-def sample_issues():
-    issue1 = Issue(repository_id="TestOrg/TestRepo", title="Issue 1", number=1)
-    issue2 = Issue(repository_id="TestOrg/TestRepo", title="Issue 2", number=2)
-    return {"1": issue1, "2": issue2}
+    return make

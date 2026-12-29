@@ -18,18 +18,91 @@
 This module contains utility functions used across the project.
 """
 
-import json
 import logging
 import os
 import re
-from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional, Protocol, TypeVar
 
-import jsonschema
+from living_doc_utilities.contracts.codes import Code, ContractError
 
 from utils.exceptions import InvalidQueryFormatError
 
 logger = logging.getLogger(__name__)
+
+
+class LoadableConfig(Protocol):  # pylint: disable=too-few-public-methods
+    """A mode's repository configuration, loaded from one entry of its `*-repositories` input."""
+
+    def load_from_json(self, repository_json: dict) -> None:
+        """Load the configuration from one JSON entry; raise ValueError naming the reason when it is malformed."""
+
+
+ConfigT = TypeVar("ConfigT", bound=LoadableConfig)
+
+
+def check_repository_names(repository_json: object) -> tuple[str, str]:
+    """
+    Check that a repository entry is a JSON object whose `organization-name` and `repository-name` are non-empty
+    strings with no `/`; the artifact's `metadata.source` lists them (`<organization>/<repository>`).
+
+    @param repository_json: One entry of a mode's `*-repositories` input.
+    @return: The organization name and the repository name.
+    @raise ValueError: When the entry is not an object, a name is missing, or a name is not such a string.
+    """
+    if not isinstance(repository_json, dict):
+        raise ValueError(f"the entry must be a JSON object, got {repository_json!r}")
+    names = []
+    for key in ("organization-name", "repository-name"):
+        if key not in repository_json:
+            raise ValueError(f"missing key `{key}`")
+        value = repository_json[key]
+        if not isinstance(value, str) or not value or "/" in value:
+            raise ValueError(f"`{key}` must be a non-empty string with no `/`, got {value!r}")
+        names.append(value)
+    return names[0], names[1]
+
+
+def get_path_list(repository_json: dict, key: str, required: bool = True) -> list[str]:
+    """
+    Read one path list of a repository entry.
+
+    @param repository_json: One entry of a mode's `*-repositories` input, already checked to be an object.
+    @param key: The path list's key, e.g. `paths`.
+    @param required: When False, a missing key reads as an empty list.
+    @return: The configured paths.
+    @raise ValueError: When a required key is missing, or the value is not a list of strings.
+    """
+    if key not in repository_json:
+        if required:
+            raise ValueError(f"missing key `{key}`")
+        return []
+    value = repository_json[key]
+    if not isinstance(value, list) or not all(isinstance(path, str) for path in value):
+        raise ValueError(f"`{key}` must be a list of path strings, got {value!r}")
+    return value
+
+
+def load_repository_configs(
+    repository_jsons: list[dict], config_factory: Callable[[], ConfigT], input_name: str
+) -> list[ConfigT]:
+    """
+    Load a mode's configured repositories. A malformed entry is a configuration error, so the run fails at start.
+
+    @param repository_jsons: The entries of the mode's `*-repositories` input.
+    @param config_factory: Creates an empty configuration of the mode.
+    @param input_name: The mode's `*-repositories` input, for the error.
+    @return: The loaded configurations, one per entry, in input order.
+    @raise ContractError: `INVALID_CONFIGURATION` naming the input, the entry and the reason.
+    """
+    repositories: list[ConfigT] = []
+    for index, repository_json in enumerate(repository_jsons):
+        config = config_factory()
+        try:
+            config.load_from_json(repository_json)
+        except ValueError as e:
+            raise ContractError(Code.INVALID_CONFIGURATION, f"`{input_name}` entry {index} is malformed: {e}.") from e
+        repositories.append(config)
+    return repositories
 
 
 def sanitize_filename(filename: str) -> str:
@@ -83,38 +156,6 @@ def validate_query_format(query_string, expected_placeholders) -> None:
         extra_message = f"Extra placeholders: {extra}." if extra else ""
         logger.error("%s%s\nFor the query: %s", missing_message, extra_message, query_string)
         raise InvalidQueryFormatError
-
-
-def validate_against_schema(data: dict, schema_path: Path) -> bool:
-    """
-    Validate data against a JSON schema file.
-
-    Parameters:
-        data: The data dict to validate.
-        schema_path: Absolute path to the JSON schema file.
-
-    Returns:
-        True when validation passes, False when it fails (errors are logged).
-    """
-    try:
-        with open(schema_path, "r", encoding="utf-8") as f:
-            schema = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
-        logger.warning("Could not load schema `%s`: %s", schema_path.name, e)
-        return False
-
-    try:
-        jsonschema.validate(instance=data, schema=schema)
-        return True
-    except jsonschema.ValidationError as e:
-        logger.warning("Output does not conform to schema `%s`: %s", schema_path.name, e.message)
-        return False
-    except jsonschema.SchemaError as e:
-        logger.warning("Schema `%s` is invalid: %s", schema_path.name, e.message)
-        return False
-    except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.warning("Unexpected schema validation error for `%s`: %s", schema_path.name, e)
-        return False
 
 
 def load_template(file_path: str, error_message: str) -> Optional[str]:

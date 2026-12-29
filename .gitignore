@@ -174,8 +174,20 @@ cython_debug/
 .pypirc
 
 run_script.sh
+# Local configurations - `.env.local` for local-integration.sh and any other `.env.*` a machine keeps - stay
+# untracked; only the committed example is not. Then the script's own venv (its default output, `output/`, is
+# ignored below).
+.env.*
+!.env.local.example
+.venv-local-integration/
 output-example-project/
 default_output.txt
 .DS_Store
 SPEC.md
 output/*
+# Local review loop state (/verify-pr-ready ledger, snapshots)
+.review/
+# Claude Code: `.claude/settings.json` is shared and committed; a developer's own permissions go to
+# `settings.local.json`, which stays untracked.
+.claude/settings.local.json
+.claude/settings.json

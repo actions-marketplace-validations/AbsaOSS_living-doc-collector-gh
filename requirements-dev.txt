@@ -1,0 +1,24 @@
+# Development and test dependencies: the runtime set plus everything only the quality gate and the test
+# suite need. The action never installs this file.
+-r requirements.txt
+
+# Lint, format and type tools (`make format-check lint types`).
+black==26.10.1
+mypy==2.5.0
+mypy-extensions==1.2.0
+pylint==4.1.5
+ruff==0.17.8
+types-requests==2.33.0.20261030
+
+# Test runner (`make test coverage`).
+pytest==9.2.0
+pytest-cov==7.1.0
+pytest-mock==3.17.0
+
+# The documentation checks (`tests/docs/`) parse `action.yml` and every `yaml` example of the pages.
+PyYAML==6.0.5
+
+# Only `doc_issues/` imports these - PLANNED after v0.1.0, kept aside out of the build. Its tests are not
+# collected either (`pyproject.toml` ignores `tests/doc_issues`); the pins are kept for the port.
+PyGithub==2.11.0
+requests==2.34.2

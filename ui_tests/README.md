@@ -1,45 +1,37 @@
 # UI Tests Mode
 
-- [Mode De/Activation](#mode-deactivation)
-- [Prerequisites](#prerequisites)
+## Purpose
+
+This page defines the mode that mines UI test scenarios from `.feature` files: its repository entry, what it
+discovers and writes, and how it reports problems.
+
+Read before: [Documentation Source mode](../doc_source/README.md) · Next: back to the [Action reference](../docs/action.md)
+
+## Contents
+
+- [Activation](#activation)
 - [Usage](#usage)
-- [Mode Inputs](#mode-inputs)
-- [Feature File Scenario Format](#feature-file-scenario-format)
-- [Expected Output](#expected-output)
+- [Repository entry](#repository-entry)
+- [Discovery](#discovery)
+- [Output](#output)
+- [Errors](#errors)
+- [Formats](#formats)
 
-This mode mines UI test scenarios from `.feature` file **scenario blocks** in locally checked-out
-repositories and emits a test catalog JSON (`ui-tests-v1.0.0-schema.json`).
+## Activation
 
-## Mode De/Activation
+The mode mines scenario blocks from `.feature` files in local checkouts and writes one `ui-tests-v1.0.0` artifact.
 
-- **ui-tests**
-  - **Description**: Enables or disables the UI Tests mode.
-  - **Usage**: Set to `true` to activate.
-  - **Example**:
-    ```yaml
-    with:
-      ui-tests: true
-    ```
+- `ui-tests: true` turns it on; `ui-tests-repositories` lists its sources ([Inputs](../docs/action.md#inputs))
+- The checkouts and the output directory need nothing beyond the action's own rules → [Prerequisites](../docs/action.md#prerequisites), [Output layout](../docs/action.md#output-layout)
 
----
-## Prerequisites
-
-1. **Checkout before action** — the caller performs `actions/checkout` for every target repository
-   before invoking this action. This action never clones or fetches repository contents itself.
-2. **Output folder exists** — the output directory is prepared by the caller before this action runs.
-
----
 ## Usage
-
-See the default minimal UI Tests mode action step definition:
 
 ```yaml
 - name: Living Documentation Collector for GitHub
   id: living_doc_collector_gh
-  uses: AbsaOSS/living-doc-collector-gh@v0.1.0
-  env:
-    GITHUB-TOKEN: ${{ secrets.REPOSITORIES_ACCESS_TOKEN }}
+  uses: AbsaOSS/living-doc-collector-gh@v0.3.0
   with:
+    project-id: aul
     ui-tests: true                         # ui-tests mode de/activation
     ui-tests-repositories: |
         [
@@ -51,64 +43,61 @@ See the default minimal UI Tests mode action step definition:
         ]
 ```
 
----
-## Mode Inputs
+## Repository entry
 
-| Input Name              | Description                                                            | Required | Default | Usage |
-|-------------------------|------------------------------------------------------------------------|----------|---------|-------|
-| `ui-tests-repositories` | A JSON string defining the locally checked-out repositories to scan.   | No       | `'[]'`  | Provide a list of repositories with `organization-name`, `repository-name`, and `paths` (absolute directory paths to scan). |
+Each entry of `ui-tests-repositories` is one source; a malformed entry fails the run at start.
 
-Each repository entry uses the same shape as the [Documentation Source](../doc_source/README.md#mode-inputs) mode.
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `organization-name` | string | yes | GitHub organization, used in `scenario_id`, `source_ref.url` and `metadata.source`; non-empty, no `/` |
+| `repository-name` | string | yes | GitHub repository name, used in `scenario_id`, `source_ref.url` and `metadata.source`; non-empty, no `/` |
+| `paths` | string[] | yes | Absolute directory paths to scan for `.feature` files |
 
----
-## Feature File Scenario Format
+## Discovery
 
-```gherkin
-@US_ID:US-26
-@domain_create
-Feature: Create Domain
-    As a user, I want to create domain.
+- Every configured path must exist; a missing one fails its whole source
+- Within a path, discovery is recursive, and `.feature` files under a `tutorial*` or `tutorial_<group>` directory are skipped
 
-    @AC:US-26-01
-    @Regression
-    Scenario: User can complete the Create Domain wizard and create a new domain
-        Given the user "1" is logged in
-        And the user is on the Create Domain wizard About screen
-        When the user fills in the domain name "<unique>"
-        Then the user is on the Create Domain wizard Owner screen
-```
+## Output
 
-- File-level `@US_ID:US-{id}` applies `us_id` to all scenarios in the file.
-- Scenario-level `@AC:US-26-01` tags populate `ac_ids` (the `AC:` prefix is stripped).
-- Any other scenario-level `@tag` populates `tags`.
-- `Background:` blocks are not extracted.
+- `<output-path>/ui-tests/ui-tests.json`, by default `output/collector-gh/ui-tests/ui-tests.json`
+- A [`ui-tests-v1.0.0`](https://github.com/AbsaOSS/living-doc-utilities/blob/master/docs/contracts.md) artifact, written through `write_artifact`: validated before the write and written atomically
 
----
-## Expected Output
+What this mode fills in the contract:
 
-The mode produces the file `output/ui-tests/ui-tests.json` using the
-`ui-tests-v1.0.0-schema.json` schema. Each item has the form:
+- **`metadata.source.project_id`**: the `project-id` input.
+- **`metadata.stats.cardinality`**: `sources_configured` and `sources_failed` as in [Errors](../docs/action.md#errors).
+- **`scenarios[]`**: one per `Scenario:` or `Scenario Outline:`
+  - Not mined: a scenario tagged `@tutorial`, and every scenario of a file whose feature-level tags include `@tutorial`.
+- **`scenario_id`**: `{organization-name}/{repository-name}/{source_ref.native_id}/{title-slug}`, so the file's path is repository-root-relative inside Git and scan-root-relative outside Git
+  - A slug repeated within one file gets `-2`, `-3`, … appended; a title with no ASCII letter or digit gets the slug `scenario`.
+- **`source_ref`**: `system: GitHub`; `native_id` is repository-root-relative inside Git and scan-root-relative outside Git; `native_type` is `scenario`; `url` is the file's permalink at its checkout's commit, `<github-server-url>/<org>/<repo>/blob/<git rev-parse HEAD>/<native_id>`; `tracker_state` is `committed`
+  - Outside a Git checkout, `url` is empty and `NO_SOURCE_URL` is emitted.
+- **`line`**, **`steps`**, **`rule`**, **`rule_background`** and **`background`**: written as the scenario parser returns them; the mode computes none of them → [Scenarios](https://github.com/AbsaOSS/living-doc-utilities/blob/master/docs/authoring/parsers.md#scenarios)
+  - `line` is the line of the `Scenario:` or `Scenario Outline:` keyword; a consumer links the scenario as `<source_ref.url>#L<line>`.
+  - `steps` are the scenario's lines as written, DataTables, DocStrings and `Examples:` blocks included.
+  - `rule` names the `Rule:` the scenario sits under, `null` outside one; `rule_background` holds that rule's own `Background:` lines.
+  - `background` holds the file's `Background:` lines.
+  - A tag line above an `Examples:` block is in neither `steps` nor the scenario's `tags`.
 
-```json
-{
-  "id":            "absa-group/aul-ui/playwright/features/.../domain_create.feature/user-can-...",
-  "us_id":         "US-26",
-  "ac_ids":        ["US-26-01"],
-  "scenario_name": "User can complete the Create Domain wizard and create a new domain",
-  "scenario_type": "Scenario",
-  "tags":          ["Regression"],
-  "steps": [
-    { "keyword": "Given", "text": "the user \"1\" is logged in" },
-    { "keyword": "And",   "text": "the user is on the Create Domain wizard About screen" }
-  ],
-  "source": {
-    "org":  "absa-group",
-    "repo": "aul-ui",
-    "file": "playwright/features/liv_doc_us/domain_create.feature"
-  }
-}
-```
+## Errors
 
-- **`id` format**: `{organization-name}/{repository-name}/{relative-file-path}/{scenario-name-slug}`
-- **`us_id`**: `null` when the file has no `@US_ID:` tag.
-- **`ac_ids`**: always an array; empty when the scenario has no `@AC:` tags.
+The run-level codes and `allow-partial` are in the action reference → [Errors](../docs/action.md#errors). Within a source:
+
+<!-- over limit: each behaviour cell is one rule with its warning fields; splitting it would scatter the rule -->
+| Situation | Behaviour |
+|---|---|
+| A path in `paths` has no matching files | Log warning, continue; a source with no scenario at all is `EMPTY_SOURCE` |
+| A file cannot be read | Log warning, skip the file, continue |
+| A malformed `@AC:` tag | `MALFORMED_AC` warning with the file's `path`; the scenario is kept without that link |
+| A file outside a git checkout | `NO_SOURCE_URL`, only when the file yields a scenario |
+| A `scenario_id` already collected from another file (e.g. one file reached through two repository entries) | The scenario is skipped; `AUTHORING_ERROR` warning with the file's `path` and the `scenario_id`; the first file read keeps it |
+| The result fails contract validation, or the file cannot be written | Log error; the mode fails, and with it the run, which writes no file |
+
+- A warning with the file's `path` also carries the file's permalink in `source_url`, built as `source_ref.url` is
+  - Unset wherever the file's `source_ref.url` would be empty.
+
+## Formats
+
+- Scenarios and their `@AC:<id>[/<param>:<value>]` tags follow the canon in `living-doc`; `<param>` is `aspect` or the criterion's keyword name → [AC variants](https://github.com/AbsaOSS/living-doc/blob/master/docs/reference/authoring-formats.md#ac-variants), [Acceptance Criterion](https://github.com/AbsaOSS/living-doc/blob/master/docs/reference/glossary.md#acceptance-criterion-ac)
+- This mode parses them with `living-doc-utilities`' `authoring.scenario` parser → utilities

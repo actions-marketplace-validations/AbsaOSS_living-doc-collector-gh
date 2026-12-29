@@ -1,47 +1,40 @@
 # Documentation Source Mode
 
-- [Mode De/Activation](#mode-deactivation)
-- [Prerequisites](#prerequisites)
+## Purpose
+
+This page defines the mode that mines user stories, functionalities and features from source files: its
+repository entry, what it discovers and writes, and how it reports problems.
+
+Read before: [Action reference](../docs/action.md) · Next: [UI Tests mode](../ui_tests/README.md)
+
+## Contents
+
+- [Activation](#activation)
 - [Usage](#usage)
-- [Mode Inputs](#mode-inputs)
-- [Header Formats](#header-formats)
-- [Expected Output](#expected-output)
+- [Repository entry](#repository-entry)
+- [Discovery](#discovery)
+- [Output](#output)
+- [Errors](#errors)
+- [Formats](#formats)
 
-This mode mines **User Story**, **Functionality**, and **Feature** living documentation from
-locally checked-out repositories and emits structured JSON.
+## Activation
 
-- **User Stories** — parsed from `# ===` header blocks in `.feature` files tagged `@US_ID:US-NNN`.
-- **Functionalities** — parsed from `# ===` header blocks in `.feature` files tagged `@FUNC_ID:FUNC-NNN`.
-- **Features** — parsed from `/* === */` LIVING DOC header blocks in TypeScript page object files.
+The mode mines living documentation from local checkouts and writes one `doc-source-v1.0.0` artifact.
 
-## Mode De/Activation
+- `doc-source: true` turns it on; `doc-source-repositories` lists its sources ([Inputs](../docs/action.md#inputs))
+- **User Stories**: the living-doc header of each `.feature` file under `us-paths`
+- **Functionalities**: the living-doc header of each `.feature` file under `func-paths`
+- **Features**: the living-doc header comment of each TypeScript PageObject file under `pages-paths`
+- The checkouts and the output directory need nothing beyond the action's own rules → [Prerequisites](../docs/action.md#prerequisites), [Output layout](../docs/action.md#output-layout)
 
-- **doc-source**
-  - **Description**: Enables or disables the Documentation Source mode.
-  - **Usage**: Set to `true` to activate.
-  - **Example**:
-    ```yaml
-    with:
-      doc-source: true
-    ```
-
----
-## Prerequisites
-
-1. **Checkout before action** — the caller performs `actions/checkout` for every target repository
-   before invoking this action. This action never clones or fetches repository contents itself.
-2. **Output folder exists** — the output directory is prepared by the caller before this action runs.
-
----
 ## Usage
 
 ```yaml
 - name: Living Documentation Collector for GitHub
   id: living_doc_collector_gh
-  uses: AbsaOSS/living-doc-collector-gh@v0.1.0
-  env:
-    GITHUB-TOKEN: ${{ secrets.REPOSITORIES_ACCESS_TOKEN }}
+  uses: AbsaOSS/living-doc-collector-gh@v0.3.0
   with:
+    project-id: aul
     doc-source: true
     doc-source-repositories: |
         [
@@ -55,143 +48,75 @@ locally checked-out repositories and emits structured JSON.
         ]
 ```
 
----
-## Mode Inputs
+## Repository entry
 
-| Input Name                | Description                                                          | Required | Default |
-|---------------------------|----------------------------------------------------------------------|----------|---------|
-| `doc-source-repositories` | JSON list of repository scan configurations.                         | No       | `'[]'`  |
+Each entry of `doc-source-repositories` is one source; a malformed entry fails the run at start.
 
-Each repository entry:
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `organization-name` | string | yes | GitHub organization, used in `source_ref.url` and `metadata.source`; non-empty, no `/` |
+| `repository-name` | string | yes | GitHub repository name, used in `source_ref.url` and `metadata.source`; non-empty, no `/` |
+| `us-paths` | string[] | yes* | Absolute directory paths to scan for User Story `.feature` files; `paths` is accepted as a backward-compatible alias |
+| `func-paths` | string[] | no | Absolute directory paths to scan for Functionality `.feature` files; omit to skip |
+| `pages-paths` | string[] | no | Absolute directory paths to scan for TypeScript PageObject files; omit to skip |
 
-| Field               | Type     | Required | Description |
-|---------------------|----------|----------|-------------|
-| `organization-name` | string   | yes      | GitHub org name (used in the output `id`). |
-| `repository-name`   | string   | yes      | GitHub repo name (used in the output `id`). |
-| `us-paths`          | string[] | yes*     | Absolute directory paths to scan for User Story `.feature` files. Accepts `"paths"` as a backward-compatible alias. |
-| `func-paths`        | string[] | no       | Absolute directory paths to scan for Functionality `.feature` files. Omit to skip. |
-| `pages-paths`       | string[] | no       | Absolute directory paths to scan for TypeScript page object files. Omit to skip. |
+- *At least one of `us-paths` or `paths` must be present; all other path fields are optional
+- The two names are checked by one function for both modes
 
-*At least one of `us-paths` / `paths` must be present; all other path fields are optional.
+## Discovery
 
----
-## Header Formats
+- Every configured path must exist; a missing one fails its whole source
+- Within a path, discovery is recursive
+- `.feature` files under a `tutorial*` or `tutorial_<group>` directory are skipped
+- Every other `.feature` file found is parsed; one with no living-doc header is not emitted: `MISSING_ENTITY_ID`, counted in `entities_skipped`
+- A `.ts` file under `pages-paths` with no `LIVING DOC` text anywhere is code, not documentation: skipped silently
+  - The marker check scans the whole file, not just the header comment.
+  - A body-string occurrence can enter parsing and produce a warning.
+  - That includes a helper that opens with an eslint directive or a JSDoc block.
+- A `LIVING DOC` banner placed after another `/* … */` comment is not read: the first block comment is taken as the header, so the Feature is not emitted (`MISSING_ENTITY_ID`, counted in `entities_skipped`)
+  - Put the banner first; `//` line comments above it are fine.
 
-### User Story (`.feature` file)
+## Output
 
-```gherkin
-# =============================================================================
-# LIVING DOC — US-27 · Request Access to Domain
-# =============================================================================
-# source:         https://github.com/org/repo/issues/3
-# status:         active
-# business_value:
-#   - Enables data consumers to gain access to domains they need.
-# preconditions:
-#   - The user has logged in.
-# acceptance_criteria:
-#   AC:US-27-01 (v1.9.0 - Active)
-#     - A user who is not the domain owner can open the Access tab.
-# =============================================================================
+- `<output-path>/doc-source/doc-source.json`, by default `output/collector-gh/doc-source/doc-source.json`
+- A [`doc-source-v1.0.0`](https://github.com/AbsaOSS/living-doc-utilities/blob/master/docs/contracts.md) artifact, written through `write_artifact`: validated before the write and written atomically
 
-@US_ID:US-27
-Feature: Request Access to Domain
-```
+What this mode fills in the contract:
 
-### Functionality (`.feature` file)
+- **`metadata.source.project_id`**: the `project-id` input.
+- **`metadata.stats.cardinality`**: `sources_configured` and `sources_failed` as in [Errors](../docs/action.md#errors); `entities_skipped` counts entities not emitted (no parseable entity id, an id already collected, or rejected by the contract); `unresolved_refs` counts `UNRESOLVED_RELATION` warnings.
+- **`source_ref`**: `system: GitHub`; `native_id` is repository-root-relative inside Git and scan-root-relative outside Git; `native_type` is `feature-file` or `page-object`; `url` is the file's permalink at its checkout's commit, `<github-server-url>/<org>/<repo>/blob/<git rev-parse HEAD>/<native_id>`; `tracker_state` is `committed`
+  - Outside a Git checkout, `url` is empty and `NO_SOURCE_URL` is emitted.
+- **`narrative`** of a User Story or a Functionality: the description under the file's `Feature:` line, as the feature-header parser reads it → [The description under `Feature:`](https://github.com/AbsaOSS/living-doc-utilities/blob/master/docs/authoring/parsers.md#the-description-under-feature)
+- **`tags`** and **`timestamps`**: always empty; a source file carries no labels and no created, updated or closed time.
+- **`pages`**: a cross-reference PageObject header (`parent-feat:`) adds its page to its Feature
 
-```gherkin
-# =============================================================================
-# LIVING DOC — FUNC-001 · Authentication Screen — Credential-based Login
-# =============================================================================
-# status:    active
-# parent:    FEAT-001
-# func_type: button_action
-#
-# acceptance_criteria:
-#
-#   AC:FUNC-001-01 (v1.0.0 - Active)
-#     - Submitting valid credentials navigates to the dashboard.
-# =============================================================================
+## Errors
 
-@FUNC_ID:FUNC-001
-Feature: Authentication Screen — Credential-based Login
-```
+The run-level codes and `allow-partial` are in the action reference → [Errors](../docs/action.md#errors). Within a source:
 
-### Feature (TypeScript page object `.ts` file)
+<!-- over limit: each behaviour cell is one rule with its count and its warning fields; splitting it would scatter the rule -->
+| Situation | Behaviour |
+|---|---|
+| A configured path has no matching files | Log warning, continue |
+| Nothing in the source is read as a header: no readable `.feature` file, and no `.ts` file with a header comment naming `LIVING DOC` | `EMPTY_SOURCE`; a header-less `.feature` file is a skipped entity, not an empty source |
+| A file cannot be read | Log warning, skip the file, continue |
+| A `.feature` file has no living-doc header, or a header has no parseable entity id | Not emitted; `MISSING_ENTITY_ID` with path and title; counted in `entities_skipped` |
+| An entity id already collected from another file | The first file read keeps it; the later one is not emitted; `AUTHORING_ERROR` with path and `entity_id`; counted in `entities_skipped` |
+| An entity the contract rejects (e.g. an AC id of another entity) | Not emitted; `AUTHORING_ERROR` with path, `entity_id` and the reason; counted in `entities_skipped`; statuses and relations are derived without it, so a reference to it is `UNRESOLVED_RELATION`; a rejected Feature takes its cross-reference pages with it |
+| A cross-reference page whose Feature is not in the run | Dropped; `UNRESOLVED_RELATION` |
+| Malformed header lines or acceptance criteria | A coded warning from the `authoring` parsers in `warnings[]` ([codes](https://github.com/AbsaOSS/living-doc-utilities/blob/master/docs/contracts/errors.md)); the rest of the entity is kept |
+| The result fails contract validation, or the file cannot be written | Log error; the mode fails, and with it the run, which writes no file |
 
-```typescript
-/* =============================================================================
- * LIVING DOC — FEAT-001 · Authentication Screen
- * =============================================================================
- * surface_type:          UI
- * route:                 /
- * owners:                Unify Team
- * status:                active
- * purpose:               Authentication screen where users enter credentials.
- * user_stories:          US-1
- * functionalities:       FUNC-001, FUNC-002, FUNC-003
- * external_dependencies: none
- * page-object:           LoginPage.ts
- * ============================================================================= */
-```
+- A warning about one file carries that file in its `path` field
+- A warning with a `path` also carries that file's permalink in `source_url`, built as `source_ref.url` is
+  - Unset wherever the file's `source_ref.url` would be empty.
+- A status or relation warning of `derive_statuses` or `check_relations` carries the `entity_id` → utilities
+  - `MISSING_STATUS` and `STATUS_AC_MISMATCH` also carry the entity's file in `path`.
+- A dropped cross-reference page's `UNRESOLVED_RELATION` has no `entity_id`: it carries `path`, and its target in `context`
 
----
-## Expected Output
+## Formats
 
-The mode produces `output/doc-source/doc-source.json` with three top-level arrays:
-
-```json
-{
-  "user_stories": [
-    {
-      "id":          "absa-group/aul-ui/US-27",
-      "title":       "Request Access to Domain",
-      "state":       "active",
-      "tags":        [],
-      "url":         "https://github.com/org/repo/issues/3",
-      "timestamps":  null,
-      "description": "As a data consumer, I want to request access ...",
-      "business_value": ["Enables data consumers to gain access to domains they need."],
-      "preconditions":  ["The user has logged in."],
-      "acceptance_criteria": [
-        { "id": "US-27-01", "state": "Active", "version": "v1.9.0", "description": "..." }
-      ]
-    }
-  ],
-  "functionalities": [
-    {
-      "id":        "absa-group/aul-ui/FUNC-001",
-      "title":     "Authentication Screen — Credential-based Login",
-      "state":     "active",
-      "parent":    "FEAT-001",
-      "func_type": "button_action",
-      "acceptance_criteria": [
-        { "id": "FUNC-001-01", "state": "Active", "version": "v1.0.0", "description": "..." }
-      ]
-    }
-  ],
-  "features": [
-    {
-      "id":                   "absa-group/aul-ui/FEAT-001",
-      "title":                "Authentication Screen",
-      "state":                "active",
-      "surface_type":         "UI",
-      "route":                "/",
-      "owners":               "Unify Team",
-      "purpose":              "Authentication screen where users enter credentials.",
-      "user_stories":         ["US-1"],
-      "functionalities":      ["FUNC-001", "FUNC-002", "FUNC-003"],
-      "external_dependencies": "none",
-      "page_object":          "LoginPage.ts"
-    }
-  ],
-  "metadata": { ... },
-  "warnings": []
-}
-```
-
-- **`id` format**: `{organization-name}/{repository-name}/{US|FUNC|FEAT}-{id}`
-- **`timestamps`**: always `null` for user stories — no GitHub Issue timestamp equivalent.
-- **`tags`**: always `[]` for user stories — `.feature` tags do not map to issue labels.
-
+- The `.feature` header and PageObject header formats, their keys and the acceptance-criterion grammar are defined once, in `living-doc` → [Authoring formats](https://github.com/AbsaOSS/living-doc/blob/master/docs/reference/authoring-formats.md), [Acceptance Criterion](https://github.com/AbsaOSS/living-doc/blob/master/docs/reference/glossary.md#acceptance-criterion-ac)
+- This mode parses them with `living-doc-utilities`' `authoring` parsers → utilities
+- It settles every entity's state with `derive_statuses` and checks relations with `check_relations`, once per run over all sources together
